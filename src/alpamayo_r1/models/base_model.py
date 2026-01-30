@@ -15,8 +15,9 @@
 
 """Base Reasoning VLA model implementation for Alpamayo R1 release."""
 
-import logging
+import logging, sys
 from typing import Any
+sys.path.insert(0, "/home/hugoliu/alaska/ws_llm/hf_transformers/transformers/src")
 
 import einops
 import hydra.utils as hyu

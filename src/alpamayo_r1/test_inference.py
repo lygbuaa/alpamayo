@@ -17,22 +17,47 @@
 # This script loads a dataset, runs inference, and computes the minADE.
 # It can be used to test the inference pipeline.
 
+import pickle, sys
 import torch
 import numpy as np
+sys.path.insert(0, "/home/hugoliu/alaska/ws_llm/hf_transformers/transformers/src")
 
 from alpamayo_r1.models.alpamayo_r1 import AlpamayoR1
 from alpamayo_r1.load_physical_aiavdataset import load_physical_aiavdataset
 from alpamayo_r1 import helper
+from huggingface_hub import login
 
+## login in huggingface with my token
+# login(token="***")
 
 # Example clip ID
-clip_id = "030c760c-ae38-49aa-9ad8-f5650a545d26"
-print(f"Loading dataset for clip_id: {clip_id}...")
-data = load_physical_aiavdataset(clip_id, t0_us=5_100_000)
-print("Dataset loaded.")
+# clip_id = "030c760c-ae38-49aa-9ad8-f5650a545d26"
+# print(f"Loading dataset for clip_id: {clip_id}...")
+# data = load_physical_aiavdataset(clip_id, t0_us=5_100_000)
+# print("Dataset loaded.")
+
+## load from pickle
+file_name = "/home/hugoliu/alabama/hugo/github/alpamayo/src/alpamayo_r1/dataset/aiav_clip_030c760c-ae38-49aa-9ad8-f5650a545d26.pkl"
+data = None
+print(f"loading data from {file_name}.")
+with open(file_name, "rb") as f:
+    data = pickle.load(f)
+
+for k, v in data.items():
+    print(f"{k}: {v.shape if isinstance(v, torch.Tensor) else v}")
+
 messages = helper.create_message(data["image_frames"].flatten(0, 1))
 
-model = AlpamayoR1.from_pretrained("nvidia/Alpamayo-R1-10B", dtype=torch.bfloat16).to("cuda")
+local_hf_path = '/home/hugoliu/alaska/ws_llm/hf_data/Alpamayo-R1-10B'
+# model = AlpamayoR1.from_pretrained("nvidia/Alpamayo-R1-10B", dtype=torch.bfloat16) ##.to("cuda")
+model = AlpamayoR1.from_pretrained(
+    local_hf_path,
+    local_files_only=True,
+    dtype=torch.bfloat16,
+    low_cpu_mem_usage=True,
+)
+print(f"model loaded from {local_hf_path}")
+print(f"model: {model}")
 processor = helper.get_processor(model.tokenizer)
 
 inputs = processor.apply_chat_template(
@@ -43,16 +68,22 @@ inputs = processor.apply_chat_template(
     return_dict=True,
     return_tensors="pt",
 )
+# print(f"inputs: {inputs}")
+for k, v in inputs.items():
+    print(f"inputs-{k}: {v.shape if isinstance(v, torch.Tensor) else v}")
+
+print(f"ego_history_xyz: {data['ego_history_xyz'].shape}")
+print(f"ego_history_rot: {data['ego_history_rot'].shape}")
 model_inputs = {
     "tokenized_data": inputs,
     "ego_history_xyz": data["ego_history_xyz"],
     "ego_history_rot": data["ego_history_rot"],
 }
 
-model_inputs = helper.to_device(model_inputs, "cuda")
+# model_inputs = helper.to_device(model_inputs, "cuda")
 
-torch.cuda.manual_seed_all(42)
-with torch.autocast("cuda", dtype=torch.bfloat16):
+# torch.cuda.manual_seed_all(42)
+with torch.autocast("cpu", dtype=torch.bfloat16):
     pred_xyz, pred_rot, extra = model.sample_trajectories_from_data_with_vlm_rollout(
         data=model_inputs,
         top_p=0.98,
@@ -64,6 +95,7 @@ with torch.autocast("cuda", dtype=torch.bfloat16):
 
 # the size is [batch_size, num_traj_sets, num_traj_samples]
 print("Chain-of-Causation (per trajectory):\n", extra["cot"][0])
+print(f"pred_xyz: {pred_xyz.shape}, pred_rot: {pred_rot.shape}")
 
 gt_xy = data["ego_future_xyz"].cpu()[0, 0, :, :2].T.numpy()
 pred_xy = pred_xyz.cpu().numpy()[0, 0, :, :, :2].transpose(0, 2, 1)

@@ -21,6 +21,8 @@ import einops
 import hydra.utils as hyu
 import numpy as np
 import torch
+import sys
+sys.path.insert(0, "/home/hugoliu/alaska/ws_llm/hf_transformers/transformers/src")
 from transformers import AutoConfig, AutoModel, StoppingCriteriaList
 from transformers.generation.logits_process import LogitsProcessor, LogitsProcessorList
 
@@ -189,6 +191,8 @@ class AlpamayoR1(ReasoningVLA):
                 )
             ]
         )
+
+        print(f"[self.vlm] input_ids: {input_ids.shape}")
         vlm_outputs = self.vlm.generate(
             input_ids=input_ids,
             generation_config=generation_config,
@@ -196,6 +200,7 @@ class AlpamayoR1(ReasoningVLA):
             logits_processor=logits_processor,
             **tokenized_data,
         )
+        print(f"[self.vlm] vlm_outputs.logits: {len(vlm_outputs.logits)}")
         vlm_outputs.rope_deltas = self.vlm.model.rope_deltas
 
         # manually replace padding after EOS token
@@ -206,6 +211,7 @@ class AlpamayoR1(ReasoningVLA):
         )
         prompt_cache = vlm_outputs.past_key_values
         prefill_seq_len = prompt_cache.get_seq_length()
+        print(f"[self.vlm] prefill_seq_len: {prefill_seq_len}")
 
         # find <traj_future_start> token position for each sequence, use last token if not found
         b_star = vlm_outputs.sequences.shape[0]
@@ -231,10 +237,13 @@ class AlpamayoR1(ReasoningVLA):
 
         # modify the position ids to remove padding tokens
         n_diffusion_tokens = self.action_space.get_action_space_dims()[0]
+        print(f"[diffusion] n_diffusion_tokens: {n_diffusion_tokens}")
+
         position_ids = torch.arange(n_diffusion_tokens, device=device)
         position_ids = einops.repeat(position_ids, "l -> 3 b l", b=b_star).clone()
         delta = vlm_outputs.rope_deltas + offset[:, None]
         position_ids += delta.to(position_ids.device)
+        print(f"[diffusion] position_ids: {position_ids.shape}")
 
         # modify the attention_masks to remove padding tokens
         attention_mask = torch.zeros(
@@ -251,6 +260,8 @@ class AlpamayoR1(ReasoningVLA):
         if self.config.expert_non_causal_attention:
             forward_kwargs["is_causal"] = False
 
+        print(f"[diffusion] attention_mask: {attention_mask.shape}")
+
         # 2) Define denoising step that consumes noisy action and timestep
         def step_fn(
             x: torch.Tensor,
@@ -265,6 +276,7 @@ class AlpamayoR1(ReasoningVLA):
             if future_token_embeds.dim() == 2:
                 future_token_embeds = future_token_embeds.view(b_star, n_diffusion_tokens, -1)
 
+            print(f"[step_fn] expert inputs_embeds: {future_token_embeds.shape}, position_ids: {position_ids.shape}, attention_mask: {attention_mask.shape}")
             # Run expert with cached prefill, only on the future tokens
             expert_out_base = self.expert(
                 inputs_embeds=future_token_embeds,
